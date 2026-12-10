@@ -495,15 +495,49 @@ def fill_template(template_path, calc_result):
     # === 填值到上方小表 B(列 7-8)===
     for name, cell in 篇數欄位映射.items():
         ws1[cell] = 篇數資料.get(name, 0)
-    
+
     # === 填值到上方小表 A 第 4 列「篇數」+ 區塊 B 下方清單 + 第 5 列「總計」===
     for name, cell in 上方小表映射.items():
         ws1[cell] = 篇數資料.get(name, 0)
-    
+
+    # === NEW:處理不在映射內的「新類型」(例如全域-主文、轉貼等)===
+    # 這些類型在模板裡沒有預留欄位,需要動態追加在最右邊
+    _mapped_set = set(上方小表映射.keys())
+    if 要插入4_5圖:
+        _mapped_set.add("4~5圖+心得文(素人拍+不過稿)")
+    extras = [(name, cnt) for name, cnt in 篇數資料.items()
+              if name not in _mapped_set and cnt > 0]
+
+    if extras:
+        from openpyxl.utils import get_column_letter
+        # 1) 在上方小表 A(列 3-4)+ B(列 7-8)最右邊追加新欄
+        for i, (name, cnt) in enumerate(extras):
+            new_col_idx = 上方小表最大欄 + 1 + i
+            # 列 3:表頭
+            ws1.cell(row=3, column=new_col_idx).value = name
+            # 列 4:篇數
+            ws1.cell(row=4, column=new_col_idx).value = cnt
+            # 列 7:完整名稱
+            ws1.cell(row=7, column=new_col_idx).value = name
+            # 列 8:篇數
+            ws1.cell(row=8, column=new_col_idx).value = cnt
+            # 從左邊最後一欄複製樣式(填色、字型、框線)
+            src_col = 上方小表最大欄
+            for src_row in [3, 4, 7, 8]:
+                src = ws1.cell(row=src_row, column=src_col)
+                dst = ws1.cell(row=src_row, column=new_col_idx)
+                dst.fill = copy(src.fill)
+                dst.font = copy(src.font)
+                dst.alignment = copy(src.alignment)
+                dst.border = copy(src.border)
+        # 2) 上方小表最大欄 要往後延伸(給之後的 合併 / 刪 0 欄 邏輯用)
+        上方小表最大欄 += len(extras)
+
     # 上方小表 A 第 5 列「總計」
     上方小表總計 = sum(篇數資料.get(name, 0) for name in 上方小表映射.keys())
     if 要插入4_5圖:
         上方小表總計 += 四五圖總篇數
+    上方小表總計 += sum(cnt for _, cnt in extras)  # NEW:加上 extras
     
     # === 處理上方小表 A 第 5 列(合併儲存格)+ 刪除 0 欄 ===
     # (1) 找出合併範圍 + 保存 C5 樣式 + 解除合併
@@ -520,6 +554,10 @@ def fill_template(template_path, calc_result):
             }
             ws1.unmerge_cells(str(rng))
             break
+
+    # (1.5) NEW:把合併範圍延伸到 extras 的欄位(確保總計灰底連成一片)
+    if 上方小表_merged and extras:
+        上方小表_merged = (上方小表_merged[0], 上方小表_merged[1] + len(extras))
     
     # (2) 把整個原合併範圍的填色設成 C5 樣式(灰底),確保刪欄後仍是灰底
     if 上方小表_merged and 保留_C5樣式:
@@ -552,13 +590,33 @@ def fill_template(template_path, calc_result):
     # === 區塊 B (下方清單) 填值 + 合計 + 刪 0 列 ===
     for name, cell in 區塊B映射.items():
         ws1[cell] = 篇數資料.get(name, 0)
-    
-    # 合計列(隨 4~5圖 插入而動,在 合計列號)
+
+    # NEW:在合計列之前插入新列給 extras(新類型)
+    if extras:
+        # 從下往上在 合計列號 處插入,新列會出現在原合計列之前
+        ws1.insert_rows(合計列號, amount=len(extras))
+        # 從左邊第 合計列號-1 列複製樣式(最後一個原類型列)作為新列的底
+        for i, (name, cnt) in enumerate(extras):
+            row = 合計列號 + i
+            ws1.cell(row=row, column=2).value = name  # B 欄:類型名稱
+            ws1.cell(row=row, column=3).value = cnt   # C 欄:篇數
+            # 複製樣式
+            for src_col, dst_col in [(2, 2), (3, 3)]:
+                src = ws1.cell(row=合計列號 - 1, column=src_col)
+                dst = ws1.cell(row=row, column=dst_col)
+                dst.fill = copy(src.fill)
+                dst.font = copy(src.font)
+                dst.alignment = copy(src.alignment)
+                dst.border = copy(src.border)
+        合計列號 += len(extras)  # 合計列隨 extras 下移
+
+    # 合計列(隨 4~5圖 插入 + extras 新列而動,在 合計列號)
     區塊B總計 = sum(篇數資料.get(name, 0) for name in 區塊B映射.keys())
     if 要插入4_5圖:
         區塊B總計 += 四五圖總篇數
+    區塊B總計 += sum(cnt for _, cnt in extras)  # NEW:加上 extras
     ws1.cell(row=合計列號, column=3).value = 區塊B總計
-    
+
     # 刪除「篇數=0」的列(從下到上,避免列號錯位)
     區塊B_列範圍 = list(區塊B映射.items())
     for name, cell in reversed(區塊B_列範圍):
